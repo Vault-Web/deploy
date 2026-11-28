@@ -598,6 +598,25 @@ the guarded assignment without becoming a full installer.
 
 ## 9) Daily Operations
 
+### First rollout of the non-root Vault Web backend
+
+For an existing install, stop `vault-web-backend` before the first rollout and
+back up its `vault-web-uploads` volume. Bring the full Compose stack up so the
+`vault-web-uploads-init` job can update ownership of the volume root and the
+profile-picture tree to UID/GID `10001`. The job preserves file contents and
+ordinary access modes. After backing up the stopped backend's volume, run:
+
+```bash
+docker compose -f docker-compose.deploy.yml up -d --build --wait
+docker compose -f docker-compose.deploy.yml restart frontend
+docker compose -f docker-compose.deploy.yml ps -a
+```
+
+Confirm that the initializer exited with code zero and an existing profile
+picture still loads. The frontend restart refreshes nginx's backend addresses.
+
+### Update the stack
+
 Update deploy repo only:
 
 ```bash

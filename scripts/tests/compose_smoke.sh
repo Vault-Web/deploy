@@ -40,7 +40,7 @@ cleanup() {
   local status=$?
   if (( status != 0 )); then
     "${compose[@]}" ps -a >&2 || true
-    "${compose[@]}" logs --tail 60 db vault-web-backend cloud-page-backend server-docs vault-habits vaultwarden >&2 || true
+    "${compose[@]}" logs --tail 60 db vault-web-uploads-init vault-web-backend cloud-page-backend server-docs vault-habits vaultwarden >&2 || true
   fi
   if ! "${compose[@]}" down --volumes --remove-orphans --rmi local; then
     status=1
@@ -92,6 +92,7 @@ run_check() {
 }
 
 run_check ready
+"${compose[@]}" exec -T vault-web-backend sh -ec 'test "$(id -u)" -ne 0 && test -w /app/uploads/profile-pictures'
 "${compose[@]}" exec -T db psql -X --set=ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB_CLOUD" <<'SQL'
 INSERT INTO users (id, username, root_folder_path)
 VALUES ('deploy-smoke-cloud-user', 'deploy-smoke', '/host-cloud/smoke');
