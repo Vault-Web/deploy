@@ -33,6 +33,28 @@ services:
     mem_limit: 512m
     restart: unless-stopped
 
+  vault-web-uploads-init:
+    image: eclipse-temurin:21-jre@sha256:d77e090ae1f6970c047b443c6f0a6c1358b0426d44432bb5a7753408cd43de0d
+    user: "0:0"
+    entrypoint: ["/bin/sh", "-euc"]
+    command:
+      - |
+        if [ -L /app/uploads/profile-pictures ]; then
+          echo 'Profile-picture uploads directory must not be a symbolic link.' >&2
+          exit 1
+        fi
+        mkdir -p /app/uploads/profile-pictures
+        find -P /app/uploads -maxdepth 0 \( ! -uid 10001 -o ! -gid 10001 \) -exec chown -h 10001:10001 {} +
+        find -P /app/uploads/profile-pictures -xdev \( -type d -o -type f \) \
+          \( ! -uid 10001 -o ! -gid 10001 \) -exec chown -h 10001:10001 {} +
+    volumes:
+      - vault-web-uploads:/app/uploads
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE]
+    security_opt: [no-new-privileges:true]
+
   vault-web-backend:
     build:
       context: .
@@ -56,10 +78,14 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      vault-web-uploads-init:
+        condition: service_completed_successfully
+    security_opt: [no-new-privileges:true]
     healthcheck:
       test:
         - CMD-SHELL
         - >-
+          test -w /app/uploads/profile-pictures && test -x /app/uploads/profile-pictures &&
           status=$$(curl --noproxy '*' -sS --max-time 3 -o /dev/null -w '%{http_code}'
           'http://127.0.0.1:8080/api/auth/check-username?username=deploy-readiness-probe') &&
           [ "$$status" = 200 ]

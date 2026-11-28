@@ -105,6 +105,9 @@ class Smoke:
                     docs.startswith(b"# Server Documentation Index"),
                     "Did not serve the documentation index",
                 )
+                self.request(
+                    "Keep docs CI files out of nginx", "/docs/.github/workflows/docs.yml", expected=404,
+                )
                 self.json("Probe Vault Web", f"/api/auth/check-username?username={USERNAME}")
                 self.request(
                     "Probe Cloud Page through nginx",

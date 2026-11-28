@@ -9,6 +9,9 @@ RUN JAR_PATH="$(ls target/*.jar | grep -Ev 'plain|original' | head -n1)" \
 FROM eclipse-temurin:21-jre@sha256:d77e090ae1f6970c047b443c6f0a6c1358b0426d44432bb5a7753408cd43de0d
 WORKDIR /app
 COPY --from=build /workspace/app.jar /app/app.jar
+RUN mkdir -p /app/uploads/profile-pictures \
+    && chown 10001:10001 /app/uploads /app/uploads/profile-pictures
 
 EXPOSE 8080
+USER 10001:10001
 ENTRYPOINT ["java", "-jar", "/app/app.jar"]
