@@ -56,6 +56,17 @@ services:
     depends_on:
       db:
         condition: service_healthy
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          status=$$(curl --noproxy '*' -sS --max-time 3 -o /dev/null -w '%{http_code}'
+          'http://127.0.0.1:8080/api/auth/check-username?username=deploy-readiness-probe') &&
+          [ "$$status" = 200 ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 120s
     mem_limit: 1024m
     restart: unless-stopped
 
@@ -76,6 +87,18 @@ services:
     depends_on:
       db:
         condition: service_healthy
+    healthcheck:
+      # A missing share exercises the database and returns this specific response.
+      test:
+        - CMD-SHELL
+        - >-
+          response=$$(curl --noproxy '*' -sS --max-time 3 -w '\n%{http_code}'
+          http://127.0.0.1:8090/api/public/secure-sends/deploy-readiness-probe/meta) &&
+          [ "$$response" = "$$(printf 'Secure Send link is unavailable\n404')" ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 120s
     mem_limit: 1536m
     restart: unless-stopped
 
@@ -98,6 +121,11 @@ services:
     build:
       context: .
       dockerfile: docker/server-docs.Dockerfile
+    healthcheck:
+      test: ["CMD", "wget", "-Y", "off", "-q", "-T", "3", "-O", "/dev/null", "http://127.0.0.1/README.md"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
     restart: unless-stopped
 
   vault-habits:
@@ -130,13 +158,18 @@ services:
       - "${FRONTEND_PORT}:80"
     depends_on:
       vault-web-backend:
-        condition: service_started
+        condition: service_healthy
       cloud-page-backend:
-        condition: service_started
+        condition: service_healthy
       server-docs:
-        condition: service_started
+        condition: service_healthy
       vault-habits:
         condition: service_started
+    healthcheck:
+      test: ["CMD", "wget", "-Y", "off", "-q", "-T", "3", "-O", "/dev/null", "http://127.0.0.1/index.html"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
     restart: unless-stopped
 
 volumes:

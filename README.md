@@ -304,6 +304,10 @@ curl -vk https://passwords.example.com/alive
 
 Expected:
 
+- `docker compose ps` shows the Vault Web and Cloud Page backends, Server Docs,
+  and frontend as healthy. Compose starts nginx after the three upstreams pass
+  their internal HTTP probes. The backend probes require a successful database
+  lookup from inside each container.
 - Postgres is bound only to `127.0.0.1:5433`; pgAdmin is absent unless explicitly
   enabled, then bound only to `127.0.0.1:8081`. Check actual Docker bindings too,
   since `ss` alone may not show ports when Docker's userland proxy is disabled.
