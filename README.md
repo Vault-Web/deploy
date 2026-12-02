@@ -172,6 +172,11 @@ Important:
 
 ### Preserve client IPs for Vault Web rate limits
 
+The default Vault Web budget holds 150 requests per client IP and refills at
+150 requests per minute. Sign-in and session refresh also have separate budgets
+that hold and refill 5 and 15 requests per minute, respectively. Every request
+still counts toward the global budget.
+
 When upgrading to a Vault Web backend with trusted proxy support, configure the
 proxy chain before rolling out the new backend. By default, Vault Web ignores
 forwarded headers and groups clients that connect through the same proxy into
