@@ -34,7 +34,7 @@ services:
     restart: unless-stopped
 
   vault-web-uploads-init:
-    image: eclipse-temurin:21-jre@sha256:d77e090ae1f6970c047b443c6f0a6c1358b0426d44432bb5a7753408cd43de0d
+    image: eclipse-temurin:25-jre@sha256:9d77fb5aea608a432ba5d27f56955e785b8f7f2f646672f702d1c662d4de556c
     user: "0:0"
     entrypoint: ["/bin/sh", "-euc"]
     command:
