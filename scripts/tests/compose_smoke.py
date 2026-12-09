@@ -8,7 +8,7 @@ import secrets
 import sys
 import time
 from datetime import datetime, timedelta, timezone
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, urlencode, urlparse
 
 USERNAME = "deploy-smoke"
 PASSWORD = "LocalSmoke!123"
@@ -71,7 +71,8 @@ class Smoke:
         except ValueError:
             raise RuntimeError(f"{label}: expected a JSON response") from None
 
-    def multipart(self, label, path, filename, contents, mime, fields=()):
+    def multipart(self, label, path, filename, contents, mime, fields=(), *,
+                  method="POST", expected=200, headers=None):
         boundary = secrets.token_hex(16)
         parts = []
         for key, value in fields:
@@ -89,9 +90,11 @@ class Smoke:
         response, _ = self.request(
             label,
             path,
-            method="POST",
+            expected=expected,
+            method=method,
             body=b"".join(parts),
-            headers={**self.auth, "Content-Type": f"multipart/form-data; boundary={boundary}"},
+            headers={**(self.auth if headers is None else headers),
+                     "Content-Type": f"multipart/form-data; boundary={boundary}"},
         )
         return response
 
@@ -207,6 +210,46 @@ class Smoke:
             expected=204, method="DELETE", headers=self.auth,
         )
 
+    def edit_shared_text(self):
+        folder = "guest-edit-smoke"
+        filename = "notes.txt"
+        self.multipart(
+            "Seed an editable file", "/cloud-api/files/upload", filename,
+            b"Original notes\n", "text/plain", fields=(("folderPath", folder),),
+        )
+        owner_path = "/cloud-api/secure-sends"
+        share = self.json("Create editable guest link", owner_path, {
+            "filePath": folder,
+            "expiresAt": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
+            "password": SHARE_PASSWORD,
+            "permissions": ["VIEW", "REPLACE"],
+        })
+        link = urlparse(share["url"])
+        check(link.netloc == SHARE_HOST and link.path.startswith("/s/"), "Guest link used the wrong origin")
+        base = "/cloud-api/public/secure-sends/" + quote(link.path.rsplit("/", 1)[-1], safe="")
+        query = "?" + urlencode({"path": filename})
+        guest_headers = {"Host": SHARE_HOST, "X-Secure-Send-Password": SHARE_PASSWORD}
+        try:
+            original, snapshot = self.request("Read the text snapshot", base + "/view" + query,
+                                              headers=guest_headers)
+            check(original == b"Original notes\n" and snapshot.get("ETag"), "Invalid guest snapshot")
+            edit_headers = {**guest_headers, "If-Match": snapshot["ETag"]}
+            self.multipart("Save guest edit", base + "/file" + query, filename, b"Revised\n",
+                           "text/plain", expected=204, method="PUT", headers=edit_headers)
+            self.multipart("Reject stale guest edit", base + "/file" + query, filename, b"Stale\n",
+                           "text/plain", expected=412, method="PUT", headers=edit_headers)
+            revised, current = self.request("Verify saved bytes", base + "/view" + query,
+                                            headers=guest_headers)
+            check(revised == b"Revised\n", "A stale guest edit overwrote the current file")
+            self.request("Remove guest write rights", owner_path + "/" + share["id"] + "/permissions",
+                         expected=204, method="PATCH", body=json.dumps({"permissions": ["VIEW"]}),
+                         headers={**self.auth, "Content-Type": "application/json"})
+            self.multipart("Reject edit after write access is removed", base + "/file" + query,
+                           filename, b"Denied\n", "text/plain", expected=403, method="PUT",
+                           headers={**guest_headers, "If-Match": current["ETag"]})
+        finally:
+            self.revoke_share(share["id"])
+
     def share_folder_for_browser(self):
         for name, data, mime in (
             ("report.pdf", PDF, "application/pdf"),
@@ -282,6 +325,7 @@ class Smoke:
             )
             self.websocket()
             self.share()
+            self.edit_shared_text()
         self.read_files()
         self.cloud_pdf_preview()
         print(f"Compose smoke stage {stage} passed through nginx")
