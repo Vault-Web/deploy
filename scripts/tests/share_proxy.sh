@@ -29,6 +29,11 @@ server {
         return 200 '%PDF-1.7';
     }
     location = /api/public/secure-sends/secure-send-log-fixture/failure { return 444; }
+    location = /api/public/secure-sends/fixture/file {
+        client_max_body_size 26m;
+        if ($http_host !~ ":4217$") { return 421; }
+        return 204;
+    }
     location = /api/public/secure-sends/expired/view { return 404; }
     location = /uploads/profile-pictures/fixture.png {
         default_type image/png;
@@ -75,6 +80,11 @@ encoded_view="$base_url/cloud-api/public/%73ecure-sends/$capability/view"
 [ "$(status -H 'Host: share.invalid' "$base_url/api/auth/users")" = 404 ]
 [ "$(status -H 'Host: share.invalid' "$base_url/uploads/profile-pictures/fixture.png")" = 404 ]
 [ "$(curl -fsS -H 'Host: vault.invalid' "$base_url/uploads/profile-pictures/fixture.png")" = 'fixture-image' ]
+
+# Exercise the guest write path with a body above nginx's default 1 MiB limit.
+head -c 2097152 /dev/zero | curl -fsS --max-time 10 -o /dev/null -X PUT \
+  -H 'Host: share.invalid:4217' --data-binary @- \
+  "$base_url/cloud-api/public/secure-sends/fixture/file"
 
 # The fixture closes the upstream connection without an HTTP response. nginx
 # normally includes the raw request URI when logging this proxy error.

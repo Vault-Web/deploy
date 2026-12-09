@@ -640,6 +640,10 @@ git submodule update --init --recursive
 docker compose -f docker-compose.deploy.yml up -d --build --remove-orphans
 ```
 
+Before rolling back to a Cloud Page version without per-link guest permissions,
+revoke folder links created or granted new guest permissions after the update.
+The older backend can apply its default access to those links.
+
 Logs:
 
 ```bash
