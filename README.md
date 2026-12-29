@@ -752,9 +752,9 @@ bash scripts/tests/compose_smoke.sh --browser
 
 ## 10) Syncthing User Sync (Optional)
 
-For multi-user Syncthing with per-user server folder isolation and VPN-only access, use:
-
-- [Syncthing Runbook S1 - Vault Users](./services/server-docs/syncthing/runbooks/01-vault-users-syncthing.md)
+After [mapping each Cloud Page account to its own directory](#8-cloud-page-user-root-folder-mapping),
+follow the [Syncthing setup guide](https://github.com/Vault-Web/server-docs/blob/main/syncthing/runbooks/01-vault-users-syncthing.md).
+It uses the active Cloud Page mount to locate the same files for each user.
 
 ## 11) Known Pitfalls
 
