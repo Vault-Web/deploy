@@ -76,7 +76,9 @@ Set required values in `/opt/deploy/.env`:
   and `JWT_MEDIA_SECRET`. Run `openssl rand -hex 32` separately for each signing
   key and save the values only in the private `.env` file.
 - an Argon2id `VAULTWARDEN_ADMIN_TOKEN`
-- a separate `VAULT_HABITS_NICEGUI_SECRET` and your Habits and portal URLs
+- a separate `VAULT_HABITS_NICEGUI_SECRET` and the
+  [Habits and portal URLs](#runtime-external-links). Leave `VAULT_HABITS_URL`
+  empty until you have a working route to Habits.
 - private pgAdmin credentials if enabling the `admin` profile
 - an existing directory for `CLOUD_HOST_ROOT`. The user-file backup job
   defaults to `/data/vault-users`. If you keep the example Cloud path
@@ -136,19 +138,34 @@ for existing installations and DB-only deployments.
 
 ### Runtime external links
 
-The frontend container writes `runtime-config.local.js` on startup. Set
-`VAULTWARDEN_PUBLIC_URL` and `VAULT_HABITS_URL` in `.env`; Vaultwarden is added
-without forwarding a Vault-Web token, while Habits keeps the existing SSO token
-handoff.
+The frontend writes `runtime-config.local.js` when the container starts.
+Use these settings in `/opt/deploy/.env` to keep the links and their
+destinations in sync.
 
-Apply `.env` changes:
+| Setting | Destination |
+| --- | --- |
+| `VAULTWARDEN_PUBLIC_URL` | Vaultwarden's HTTPS origin. Compose also sets Vaultwarden's `DOMAIN` to this value. The portal sends no Vault Web token to Vaultwarden. |
+| `VAULT_HABITS_URL` | Your Habits HTTPS origin plus `/vault-web-login`. The portal forwards the sign-in token to this endpoint. An empty value omits the link. |
+| `VAULT_HABITS_LOGIN_URL` | The portal login page with `?externalLink=Habits`. Habits redirects users here to sign in. |
+| `VAULT_WEB_HOME_URL` | The portal origin for the return link in Habits. |
+
+The [Caddy](#2-headscale-caddy-routing) and [split DNS](#3-split-dns-central-production-path)
+examples below cover the portal and Vaultwarden. To enable the Habits link,
+first configure a separate VPN-only HTTPS hostname for `vault-habits:8080`
+on the deployment network. Check that the hostname reaches your Habits
+instance from an enrolled client before enabling sign-in.
+
+If you changed only the settings above on a running stack, apply them to
+all three services without rebuilding the images.
 
 ```bash
 cd /opt/deploy &&
   python3 scripts/check-admin-ports.py &&
-  docker compose -f docker-compose.deploy.yml build frontend &&
-  docker compose -f docker-compose.deploy.yml up -d frontend
+  docker compose -f docker-compose.deploy.yml up -d --no-deps frontend vaultwarden vault-habits
 ```
+
+Reload the portal and check each configured link. If you use Gatus, update
+the [monitoring URLs](monitoring/gatus/gatus.env.example) separately.
 
 ## 2) Headscale Caddy Routing
 
