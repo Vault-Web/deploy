@@ -30,9 +30,11 @@ Direct Compose invocations must run the preflight explicitly.
 
 ## Apply
 
-Run from the existing deployment directory, using its existing project name.
-The commands below assume the full stack; substitute `docker-compose.db.yml`
-throughout for a DB-only deployment. Do not run both stacks against one volume.
+Run from the existing deployment directory with its existing project name.
+For DB-only deployments, replace the `file=docker-compose.deploy.yml` line
+in each shell block below with `file=docker-compose.db.yml`. This skips the
+frontend, which exists only in the full stack. Do not run both stacks
+against one volume.
 
 1. Review the candidate and record the current revisions before changing them;
    do not advance unrelated service submodules as part of this migration.
@@ -47,20 +49,26 @@ throughout for a DB-only deployment. Do not run both stacks against one volume.
    Preserve custom host port numbers, adding the `127.0.0.1:` prefix. Also verify
    that `FRONTEND_PORT` remains on loopback (full stack only). Do not overwrite credentials from the
    example file. Command-shell variable overrides must match these settings.
-3. Render `docker compose -f docker-compose.deploy.yml config` privately and check
-   the effective `host_ip` for database/frontend and (with `--profile admin`)
-    pgAdmin. It must be `127.0.0.1`, never `0.0.0.0` or `::`.
-   Run `python3 scripts/check-admin-ports.py` before startup; pass
-   `docker-compose.db.yml` for DB-only deployments. The preflight also accepts
-   explicit IPv6 loopback `::1`, but remote-isolation checks remain required.
-4. Stop any existing pgAdmin container explicitly; disabling a profile alone does
-   not guarantee that a previously running container stops:
+3. The preflight below checks the effective database, frontend and pgAdmin
+   host bindings, including the optional admin profile. It accepts explicit
+   loopback addresses (`127.0.0.1` or `::1`). If it fails, check the selected
+   file, `.env` and shell overrides before retrying. Keep any rendered Compose
+   configuration private.
+4. Stop any existing pgAdmin container explicitly after the check. Disabling
+   the profile alone can leave a previously started container running.
 
    ```bash
-   docker compose -f docker-compose.deploy.yml --profile admin stop pgadmin
-    docker compose -f docker-compose.deploy.yml up -d --no-deps --force-recreate db
-    docker compose -f docker-compose.deploy.yml up -d --no-deps --force-recreate frontend
-   docker compose -f docker-compose.deploy.yml ps db
+   (
+     set -eu
+     file=docker-compose.deploy.yml
+     python3 scripts/check-admin-ports.py "$file"
+     docker compose -f "$file" --profile admin stop pgadmin
+     docker compose -f "$file" up -d --no-deps --force-recreate db
+     if [ "$file" != docker-compose.db.yml ]; then
+       docker compose -f "$file" up -d --no-deps --force-recreate frontend
+     fi
+     docker compose -f "$file" ps db
+   )
    ```
 
 5. Wait for database readiness and test existing application login/file access.
@@ -68,7 +76,9 @@ throughout for a DB-only deployment. Do not run both stacks against one volume.
    If pgAdmin is needed, recreate it explicitly so it gets the new binding:
 
    ```bash
-   docker compose -f docker-compose.deploy.yml --profile admin up -d --no-deps --force-recreate pgadmin
+   file=docker-compose.deploy.yml
+   python3 scripts/check-admin-ports.py "$file" &&
+     docker compose -f "$file" --profile admin up -d --no-deps --force-recreate pgadmin
    ```
 
 6. Inspect actual bindings with `docker inspect` on the DB/pgAdmin/frontend container IDs

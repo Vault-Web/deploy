@@ -6,9 +6,14 @@ Deployment repository for Vault Web with Docker Compose and service submodules.
 
 ## Included Services
 
+The deployment checkout pins four service repositories.
+
 - [`services/vault-web`](./services/vault-web)
 - [`services/cloud-page`](./services/cloud-page)
 - [`services/server-docs`](./services/server-docs)
+- [`services/vault-habits`](./services/vault-habits)
+
+Vaultwarden runs from the image pinned in the full-stack Compose file.
 
 Main compose files:
 
@@ -39,7 +44,8 @@ Result:
 
 ## Prerequisites
 
-- Debian/Ubuntu server with Docker Engine and Compose plugin
+- Debian/Ubuntu server with Docker Engine and Compose plugin. Review the
+  [loopback requirements for engines older than 28](docs/admin-port-migration.md#prerequisites-and-backups).
 - `git`, `openssl`, `dnsmasq`, `python3` (deployment port preflight)
 - DNS:
   - `vpn.example.com` -> server public IP
@@ -49,11 +55,14 @@ Result:
 
 ## 1) Deploy Stack
 
+For a new installation, clone the pinned services and prepare the environment.
+For an existing installation, see [Update the stack](#update-the-stack).
+
 ```bash
-cd /opt
-git clone --recurse-submodules https://github.com/Vault-Web/deploy.git
-cd /opt/deploy
-cp -n .env.example .env
+cd /opt &&
+  git clone --recurse-submodules https://github.com/Vault-Web/deploy.git &&
+  cd /opt/deploy &&
+  cp -n .env.example .env
 ```
 
 Set required values in `/opt/deploy/.env`:
@@ -67,7 +76,15 @@ Set required values in `/opt/deploy/.env`:
   and `JWT_MEDIA_SECRET`. Run `openssl rand -hex 32` separately for each signing
   key and save the values only in the private `.env` file.
 - an Argon2id `VAULTWARDEN_ADMIN_TOKEN`
-- valid `CLOUD_HOST_ROOT` (existing host directory)
+- a separate `VAULT_HABITS_NICEGUI_SECRET` and your Habits and portal URLs
+- private pgAdmin credentials if enabling the `admin` profile
+- an existing directory for `CLOUD_HOST_ROOT`. The user-file backup job
+  defaults to `/data/vault-users`. If you keep the example Cloud path
+  `/srv/vault-web/cloud-root` or use another location, set
+  [`VAULT_USERS_SOURCE`](docs/backups.md#opt-in-rollout-and-rollback)
+  to that directory before enabling file backups.
+
+### Upgrading signing keys and the database
 
 If an existing deployment used signing keys from an older example file, replace
 all three keys in one maintenance window and recreate Vault Web, Cloud Page, and
@@ -80,10 +97,16 @@ Set `VAULT_WEB_FLYWAY_BASELINE_ON_MIGRATE=true` in `.env` only for the first
 startup against the verified legacy Vault Web schema. After successful startup,
 remove the setting. Fresh databases use the default `false` setting.
 
-Generate the Vaultwarden admin token hash:
+### Vaultwarden admin token
+
+After setting the signing keys, generate the admin token hash with the
+Vaultwarden image from this checkout. The command runs without the live
+Vaultwarden data directory.
 
 ```bash
-docker run --rm -it vaultwarden/server:1.37.3 /vaultwarden hash --preset owasp
+cd /opt/deploy &&
+  image=$(docker compose -f docker-compose.deploy.yml config --images vaultwarden) &&
+  docker run --rm -it "$image" /vaultwarden hash --preset owasp
 ```
 
 Place the resulting PHC string in `.env` as a single-quoted value. Keep
@@ -91,24 +114,25 @@ Place the resulting PHC string in `.env` as a single-quoted value. Keep
 `true` only while creating the first account, then set it back to `false` and
 recreate the container.
 
-Start:
+### Start the stack
+
+Use the [startup script](scripts/deploy-up.sh) to check port bindings before
+starting the services. If it fails, correct the configuration and retry.
 
 ```bash
-cd /opt/deploy
-python3 scripts/check-admin-ports.py
-docker compose -f docker-compose.deploy.yml up -d --build
-docker compose -f docker-compose.deploy.yml ps
+cd /opt/deploy &&
+  bash scripts/deploy-up.sh &&
+  docker compose -f docker-compose.deploy.yml ps -a
 ```
 
 Before using Cloud Page, complete [Cloud Page user root mapping](#8-cloud-page-user-root-folder-mapping)
 for each account. Login alone does not assign a Cloud storage directory.
 
-`deploy-up.sh` and `deploy-pull.sh` run this preflight before Docker starts or
-pulls services. It checks effective database/admin/frontend Compose bindings, including shell overrides
-and the optional admin profile, without printing private configuration. Direct
-Compose commands must run it explicitly; for DB-only startup pass
-`docker-compose.db.yml`. Bare ports or wildcard binds fail closed. Follow
-[`docs/admin-port-migration.md`](docs/admin-port-migration.md) for existing installs.
+The startup and update scripts check effective Compose bindings, including shell
+overrides and the optional admin profile. Bare ports and wildcard bindings
+block startup. For direct Compose commands, run the preflight explicitly as
+shown below. See [port migration and rollback](docs/admin-port-migration.md)
+for existing installations and DB-only deployments.
 
 ### Runtime external links
 
@@ -120,9 +144,10 @@ handoff.
 Apply `.env` changes:
 
 ```bash
-cd /opt/deploy
-docker compose -f docker-compose.deploy.yml build frontend
-docker compose -f docker-compose.deploy.yml up -d frontend
+cd /opt/deploy &&
+  python3 scripts/check-admin-ports.py &&
+  docker compose -f docker-compose.deploy.yml build frontend &&
+  docker compose -f docker-compose.deploy.yml up -d frontend
 ```
 
 ## 2) Headscale Caddy Routing
@@ -260,37 +285,42 @@ dig +short vault.example.com
 
 ## 4) Firewall Hardening
 
-Baseline UFW:
+Review the host's current rules before changing them. Preserve the active
+administration path and rules for other services. For UFW, inspect both
+the current status and the configured rules.
 
 ```bash
-sudo ufw --force reset
-sudo ufw default deny incoming
-sudo ufw default allow outgoing
-sudo ufw allow 22/tcp
-sudo ufw allow 80/tcp
-sudo ufw allow 443/tcp
-sudo ufw --force enable
 sudo ufw status verbose
+sudo ufw show added
 ```
 
+For this setup, allow the Caddy entry points on TCP 80 and 443 and restrict
+other inbound traffic to the services and management paths you need. Check the
+actual SSH port before applying a default deny policy. Keep a second session
+open to test administrative access.
+
 Docker-published ports can bypass UFW. Keep the frontend, Postgres and pgAdmin
-host binds on `127.0.0.1`; do not use bare port numbers. The example configuration
-applies to both Compose files. pgAdmin is disabled by default; operators may start
-it locally with `docker compose -f docker-compose.deploy.yml --profile admin up -d pgadmin`
-and stop it with `docker compose -f docker-compose.deploy.yml --profile admin stop pgadmin`.
-Use an SSH tunnel for remote administration rather than publishing it on a public
-or VPN interface, for example `ssh -L 8081:127.0.0.1:8081 operator@server`.
+host binds on loopback. For an existing installation, follow the
+[port migration and rollback plan](docs/admin-port-migration.md) first.
+
+pgAdmin is disabled by default. To start it locally on the full stack, run
+
+```bash
+cd /opt/deploy &&
+  python3 scripts/check-admin-ports.py &&
+  docker compose -f docker-compose.deploy.yml --profile admin up -d pgadmin
+```
+
+For remote administration use an SSH tunnel such as
+`ssh -L 8081:127.0.0.1:8081 operator@server`. When finished, stop pgAdmin
+from the same deployment directory with
+`docker compose -f docker-compose.deploy.yml --profile admin stop pgadmin`.
 
 The old `DOCKER-USER --dport 8081/5433/8080` examples were ineffective: Docker
 DNAT changes the destination to the container port before that chain. Do not flush
 shared firewall chains. If an operator deliberately needs non-loopback publication,
 their firewall policy must account for original destinations (conntrack) and IPv6;
 that is outside the default VPN-first setup.
-
-**Existing installations:** updating this checkout does not change `.env` or
-running containers. Follow [the admin-port migration and rollback plan](docs/admin-port-migration.md)
-before applying these settings. Docker Engine 28 or newer is recommended: older
-engines have a known same-L2 reachability issue for localhost-published ports.
 
 ## 5) Verification Checklist
 
@@ -623,9 +653,11 @@ profile-picture tree to UID/GID `10001`. The job preserves file contents and
 ordinary access modes. After backing up the stopped backend's volume, run:
 
 ```bash
-docker compose -f docker-compose.deploy.yml up -d --build --wait
-docker compose -f docker-compose.deploy.yml restart frontend
-docker compose -f docker-compose.deploy.yml ps -a
+cd /opt/deploy &&
+  python3 scripts/check-admin-ports.py &&
+  docker compose -f docker-compose.deploy.yml up -d --build --wait &&
+  docker compose -f docker-compose.deploy.yml restart frontend &&
+  docker compose -f docker-compose.deploy.yml ps -a
 ```
 
 Confirm that the initializer exited with code zero and an existing profile
@@ -633,23 +665,27 @@ picture still loads. The frontend restart refreshes nginx's backend addresses.
 
 ### Update the stack
 
-Update deploy repo only:
+Before updating, record the deployment revision and service pins, check
+for local changes and verify your backups. Review the target revision for
+[signing key and Flyway changes](#upgrading-signing-keys-and-the-database),
+[port migration](docs/admin-port-migration.md)
+and the [first non-root rollout](#first-rollout-of-the-non-root-vault-web-backend).
+Handle any required migration in a maintenance window before routine updates.
+
+For a routine update, run the [update script](scripts/deploy-pull.sh) from
+the existing checkout. It pulls with `--ff-only`, checks out the pinned service
+revisions and checks the port bindings before attempting an image pull and
+rebuilding the stack. A failed image pull does not stop the build.
 
 ```bash
-cd /opt/deploy
-git pull --ff-only
-docker compose -f docker-compose.deploy.yml up -d --build --remove-orphans
+cd /opt/deploy &&
+  bash scripts/deploy-pull.sh &&
+  docker compose -f docker-compose.deploy.yml ps -a
 ```
 
-Update with submodules:
-
-```bash
-cd /opt/deploy
-git pull --ff-only
-git submodule sync --recursive
-git submodule update --init --recursive
-docker compose -f docker-compose.deploy.yml up -d --build --remove-orphans
-```
+The script starts services in the background. Check the status of each
+service and complete the [verification checklist](#5-verification-checklist).
+If a step fails, inspect the checkout and service logs before retrying.
 
 Before rolling back to a Cloud Page version without per-link guest permissions,
 revoke folder links created or granted new guest permissions after the update.
