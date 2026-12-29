@@ -13,7 +13,9 @@ protect_destination "${BASE}"
 
 verify_snapshot() {
   local snapshot=$1
-  [ -f "${snapshot}/COMPLETE" ]
+  has_snapshot_layout "${snapshot}" || {
+    echo "Missing or invalid snapshot files in ${snapshot}" >&2; exit 1;
+  }
   python3 "${SCRIPT_DIR}/backup-manifest.py" check "${snapshot}/data" "${snapshot}/manifest.json"
   RESTORE="$(mktemp -d "${RESTORE_TEST_ROOT:-/var/tmp}/vaultweb-restore.XXXXXXXX")"
   [[ "$(stat -c '%a:%u' "${RESTORE}")" == "700:$(id -u)" ]] || {
@@ -45,7 +47,7 @@ LINK=()
 if [ -L "${BASE}/latest" ]; then
   PREV="$(realpath -e "${BASE}/latest")"
   [[ "${PREV}" == "${BASE}/"* ]] || { echo 'latest points outside backup directory' >&2; exit 1; }
-  if [ -d "${PREV}/data" ] && [ -f "${PREV}/COMPLETE" ]; then
+  if has_snapshot_layout "${PREV}"; then
     LINK=("--link-dest=${PREV}/data")
   else
     [[ "$(basename "${PREV}")" != backup-* ]] || {

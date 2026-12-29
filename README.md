@@ -422,96 +422,90 @@ Verify access to the restored vault before resuming the backup timer.
 ### Backup strategy
 
 - Snapshot-like backups using `rsync --link-dest` (incremental with hardlinks).
-- Retention: keep only the last 5 snapshots.
-- `latest` points only to a completed, restore-verified snapshot.
+- By default the user-file and PostgreSQL jobs each keep five completed
+  snapshots, including `latest`.
+  See [retention and migration](docs/backups.md#opt-in-rollout-and-rollback)
+  for `BACKUP_KEEP` and exceptions after clock changes.
+- The user-file job updates `latest` only after a successful restore check.
 - The backup job mounts the disk if necessary and unmounts only a mount it created.
 - Each new snapshot contains `data/`, a SHA-256/metadata manifest and `COMPLETE`.
   Existing flat snapshots remain readable and are retained during migration.
-- Every backup performs an independent copy into temporary storage and compares
+- Every user-file backup makes an independent copy in temporary storage and compares
   contents, paths, symlink targets, ownership and permissions with the source manifest.
   A weekly job repeats this drill to detect later disk corruption.
 
 ### One-time setup (server root)
 
-Adjust disk UUID and device if needed.
+In a root shell, identify the existing ext4 backup filesystem with `lsblk -f`.
+Check `/etc/fstab` for both its UUID and the intended mount point. Resolve any
+conflicting entries first. If neither is configured, add one entry, replacing
+`<uuid>` with the filesystem UUID.
 
-If you want the disk mounted only during backup runs, do not use `x-systemd.automount` in `/etc/fstab`.
+```fstab
+UUID=<uuid> /mnt/backup5tb ext4 defaults,nofail 0 0
+```
+
+For mounts only during backup runs, add `noauto` to the options and omit
+`x-systemd.automount`.
 
 ```bash
-sudo -i
 set -euo pipefail
-
-DISK_DEV="/dev/sdc"
-PART_UUID="REPLACE_WITH_BACKUP_PARTITION_UUID"
 MNT="/mnt/backup5tb"
-
 apt-get update
-apt-get install -y rsync util-linux
-
+apt-get install -y rsync python3 util-linux gzip findutils
 mkdir -p "${MNT}"
-
-grep -q "${PART_UUID}" /etc/fstab || \
-echo "UUID=${PART_UUID} ${MNT} ext4 defaults,nofail 0 0" >> /etc/fstab
-
-mount "${MNT}" || true
-```
-
-This example requires an already-created ext4 backup filesystem. Do not change
-an existing disk's fstab type or reformat it to follow the example: preserve old
-backups and migrate to a separate tested POSIX-compatible disk. Flattened NTFS
-`uid/gid/umask` mounts are rejected before sensitive data is written.
-
-Install the tracked jobs (see [backup rollout and recovery](docs/backups.md)
-before replacing an existing timer):
-
-```bash
-apt-get install -y rsync python3 util-linux gzip
-install -m 0644 /opt/deploy/scripts/systemd/{backup-vault-users,verify-vault-users,backup-postgres}.{service,timer} /etc/systemd/system/
-```
-
-Enable schedules after a successful manual run:
-
-```bash
 systemctl daemon-reload
-systemctl start backup-vault-users.service
-systemctl start verify-vault-users.service
-systemctl start backup-postgres.service
+mountpoint -q "${MNT}" || mount "${MNT}"
+findmnt --mountpoint "${MNT}" --output SOURCE,FSTYPE,UUID,TARGET
+```
+
+Confirm the mounted UUID matches the intended disk before starting the jobs.
+For on-demand mounts, unmount the disk after this check only if you mounted
+it for setup. Preserve existing backups. Do not reformat the disk or change
+its filesystem type in fstab. See the [filesystem requirements](docs/backups.md#scope-and-prerequisites)
+before migrating to a separate disk.
+
+Review [backup rollout and recovery](docs/backups.md) before replacing an
+existing timer. Install the tracked jobs and run each service once.
+
+```bash
+install -m 0644 /opt/deploy/scripts/systemd/{backup-vault-users,verify-vault-users,backup-postgres}.{service,timer} /etc/systemd/system/
+systemctl daemon-reload
+for unit in backup-vault-users verify-vault-users backup-postgres; do
+  systemctl start "$unit.service"
+  systemctl show "$unit.service" -p Result -p ExecMainStatus
+done
+```
+
+The services are `Type=oneshot`. Look for `Result=success` and
+`ExecMainStatus=0` for all three before enabling the timers.
+
+```bash
 systemctl enable --now backup-vault-users.timer verify-vault-users.timer backup-postgres.timer
 ```
 
 ### Run immediate test backup
 
+To repeat a single job later, start its service and check the journal.
+
 ```bash
 systemctl start backup-vault-users.service
-systemctl status backup-vault-users.service --no-pager
+systemctl show backup-vault-users.service -p Result -p ExecMainStatus
 journalctl -u backup-vault-users.service -n 80 --no-pager
-mount /mnt/backup5tb || true
-ls -lah /mnt/backup5tb/vault-users-backups
-umount /mnt/backup5tb || true
 ```
 
-The services are `Type=oneshot`; successful runs show `inactive (dead)` with
-`status=0/SUCCESS`. Failures produce a nonzero service result and journal errors.
-Monitor all three units; configure the optional heartbeat below on verification
+Monitor all three units. Configure the optional heartbeat below on verification
 and PostgreSQL services as well, using separate monitor UUIDs.
 
 ### Restore procedure (manual)
 
-Pick a snapshot folder and restore to source:
+Follow [Recover user files](docs/backups.md#recover-user-files) to stage and
+verify the selected snapshot before changing live storage. The guide also
+covers legacy flat snapshots.
 
-```bash
-mount /mnt/backup5tb || true
-SNAP="/mnt/backup5tb/vault-users-backups/backup-2026-11-15_23-30-00-1234"
-rsync -aH --delete --numeric-ids "${SNAP}/data/" /data/vault-users/
-umount /mnt/backup5tb || true
-```
-
-For legacy flat snapshots, use `${SNAP}/` instead. Stop application writers,
-save the current tree and review the selected manifest before a destructive
-manual restore; follow the rollback plan in [docs/backups.md](docs/backups.md).
-PostgreSQL backups run at 23:45 via server-matched `pg_dumpall`, covering both
-application databases and roles. They are sensitive compressed SQL dumps,
-separate from user-file snapshots; see the same guide for isolated restore checks.
+The separate 23:45 PostgreSQL job uses the server's `pg_dumpall` for both
+application databases and roles. Follow the [PostgreSQL restore rehearsal](docs/backups.md#postgresql-restore-rehearsal-and-incident-recovery)
+to test these sensitive archives on an isolated cluster.
 
 ### Backup troubleshooting
 

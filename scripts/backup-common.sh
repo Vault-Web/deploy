@@ -5,7 +5,10 @@ umask 077
 
 MNT="$(realpath -e "${BACKUP_MNT:-/mnt/backup5tb}")"
 KEEP="${BACKUP_KEEP:-5}"
-[[ "${KEEP}" =~ ^[1-9][0-9]*$ ]] || { echo 'BACKUP_KEEP must be positive' >&2; exit 2; }
+if [[ ! "${KEEP}" =~ ^[1-9][0-9]*$ ]] || ! [ "${KEEP}" -gt 0 ] 2>/dev/null; then
+  echo 'BACKUP_KEEP must be a positive integer in the supported range' >&2
+  exit 2
+fi
 exec 9>"${BACKUP_LOCK:-/run/lock/vaultweb-backups.lock}"
 LOCK_WAIT="${BACKUP_LOCK_WAIT_SECONDS:-3600}"
 [[ "${LOCK_WAIT}" =~ ^[1-9][0-9]*$ ]] || { echo 'BACKUP_LOCK_WAIT_SECONDS must be positive' >&2; exit 2; }
@@ -64,18 +67,48 @@ protect_destination() {
   WORK=''
 }
 
+# Check the layout before pruning, reusing or opening a snapshot. Data
+# integrity is checked separately against the manifest during verification.
+has_snapshot_layout() {
+  local snapshot=$1
+  [[ -d "$snapshot" && ! -L "$snapshot" &&
+     -d "$snapshot/data" && ! -L "$snapshot/data" &&
+     -f "$snapshot/manifest.json" && ! -L "$snapshot/manifest.json" &&
+     -f "$snapshot/COMPLETE" && ! -L "$snapshot/COMPLETE" ]]
+}
+
 publish_snapshot() {
-  local base=$1 final=$2
-  mv -- "${WORK}" "${final}"
+  local base=$1 final=$2 name link previous old snapshot index=1
+  local LC_ALL=C
+  name="${final##*/}"
+  link="${base}/.latest-$$"
+  if [[ -e "$final" || -L "$final" || -e "$link" || -L "$link" ||
+        ( -e "$base/latest" && ! -L "$base/latest" ) ]]; then
+    echo "Snapshot or publication path already exists. Check $base before retrying." >&2
+    return 1
+  fi
+
+  # Capture the previous generations under the lock, before the new one can
+  # be counted or pruned. Only generated names can enter this line-based list.
+  previous="$(find "$base" -mindepth 1 -maxdepth 1 -type d -regextype posix-extended \
+    -regex '.*/backup-[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}-[0-9]{2}-[0-9]{2}-[1-9][0-9]*' \
+    -printf '%f\n' | LC_ALL=C sort -rV)" || return 1
+
+  mv -nT -- "$WORK" "$final"
+  [[ ! -d "$WORK" ]] || return 1
   WORK=''
-  ln -s "$(basename "${final}")" "${base}/.latest-$$"
-  mv -Tf -- "${base}/.latest-$$" "${base}/latest"
-  # Only prune completed snapshots created by these scripts; retain legacy backups.
-  local old index=0
+  ln -sT -- "$name" "$link"
+  mv -Tf -- "$link" "$base/latest"
+
+  # Reserve one slot for latest. Leave future-dated generations for manual
+  # review after clock changes. The PID is not part of the timestamp.
   while IFS= read -r old; do
+    [[ -z "$old" || "${old%-*}" > "${name%-*}" ]] && continue
+    snapshot="${base:?}/${old}"
+    has_snapshot_layout "$snapshot" || continue
     index=$((index + 1))
-    if [ "${index}" -gt "${KEEP}" ] && [ -f "${base}/${old}/COMPLETE" ]; then
-      rm -rf -- "${base:?}/${old}"
+    if [ "$index" -gt "$KEEP" ]; then
+      rm -rf -- "$snapshot"
     fi
-  done < <(find "${base}" -mindepth 1 -maxdepth 1 -type d -name 'backup-*' -printf '%f\n' | sort -r)
+  done <<< "$previous"
 }

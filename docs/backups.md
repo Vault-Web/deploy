@@ -9,7 +9,7 @@ roles. Vaultwarden continues to use its existing separate backup script.
 Uploads, Habits and other named volumes need their own coverage; these jobs do
 not claim to be a complete stack disaster-recovery system.
 
-Use Bash, GNU coreutils, rsync, Python 3, util-linux (`flock`, `mountpoint`), gzip,
+Use Bash, GNU coreutils and findutils, rsync, Python 3, util-linux (`flock`, `mountpoint`), gzip,
 Docker Compose and a backup filesystem supporting hardlinks and the source's
 ownership/permissions. Use an existing POSIX-compatible filesystem such as ext4;
 flattened NTFS uid/gid/umask mounts are incompatible. Before writing any sensitive
@@ -46,8 +46,8 @@ per database; cross-database/file consistency requires coordinated writer downti
    ```ini
    BACKUP_MNT=/mnt/backup5tb
    VAULT_USERS_SOURCE=/data/vault-users
-    BACKUP_KEEP=5
-    BACKUP_LOCK_WAIT_SECONDS=3600
+   BACKUP_KEEP=5
+   BACKUP_LOCK_WAIT_SECONDS=3600
    RESTORE_TEST_ROOT=/var/tmp
    DEPLOY_DIR=/opt/deploy
    ```
@@ -62,8 +62,12 @@ per database; cross-database/file consistency requires coordinated writer downti
 5. New snapshots are `backup-<UTC timestamp>-<pid>/data`, plus `manifest.json` and
    `COMPLETE`. An existing flat `latest` can supply the first rsync link-dest.
    Legacy snapshots are never automatically pruned. The weekly verifier requires
-   a new-format snapshot: create one before enabling its timer. Only completed
-   new-format snapshots beyond the configured count are pruned after success.
+   a new-format snapshot. Create one before enabling its timer.
+   Each job reserves one of its `BACKUP_KEEP` slots for the newly published
+   snapshot. Only completed snapshots with the generated name and layout
+   count toward retention. If the clock moves backwards, later-dated copies
+   remain outside this count. Check the clock and review those copies manually.
+   A name collision fails the job without replacing `latest`.
 6. To roll back the job installation, stop all three timers, wait for active units,
    restore the saved units/drop-ins and reload systemd. Repoint `latest` to the
    retained flat snapshot **before** starting the old script; old scripts expect
@@ -94,6 +98,52 @@ changed or extra files and unreadable files fail; symlinks are compared without
 following their targets. Special files are rejected. No restore drill writes into
 the live source tree.
 
+## Recover user files
+
+For a routine check of `latest`, run `systemctl start verify-vault-users.service`.
+It removes the scratch copy after verification. To inspect or recover files,
+use the following steps instead.
+
+1. Mount and identify the backup disk. Choose a completed snapshot and a
+   private staging location outside both the source and backup trees. Use
+   the same mount and lock settings as the host jobs. The example uses their
+   defaults and the latest snapshot. For an older one, replace `latest` with
+   its directory name. Run from the deployment checkout as the backup owner.
+
+   ```bash
+   (
+     set -euo pipefail
+     umask 077
+     exec 9>"${BACKUP_LOCK:-/run/lock/vaultweb-backups.lock}"
+     flock -n 9
+     disk=$(realpath -e "${BACKUP_MNT:-/mnt/backup5tb}")
+     mountpoint -q "$disk"
+     base="$disk/vault-users-backups"
+     snap=$(realpath -e "$base/latest")
+     [[ "${snap%/*}" == "$base" && -f "$snap/COMPLETE" && ! -L "$snap/COMPLETE" ]]
+     [[ -d "$snap/data" && ! -L "$snap/data" ]]
+     [[ -f "$snap/manifest.json" && ! -L "$snap/manifest.json" ]]
+     python3 scripts/backup-manifest.py check "$snap/data" "$snap/manifest.json"
+     stage=$(mktemp -d "${RESTORE_TEST_ROOT:-/var/tmp}/vaultweb-recovery.XXXXXXXX")
+     [[ "$(stat -c '%a:%u' "$stage")" == "700:$(id -u)" ]]
+     printf 'Private staging directory: %s\n' "$stage"
+     mkdir "$stage/data"
+     rsync -aH --numeric-ids "$snap/data/" "$stage/data/"
+     python3 scripts/backup-manifest.py check "$stage/data" "$snap/manifest.json"
+   )
+   ```
+
+2. Proceed only after both checks succeed. Inspect the staged files, ownership
+   and permissions. A legacy flat snapshot has files directly in the snapshot
+   directory and lacks a new-format manifest. Stage its contents separately
+   with `rsync -aH --numeric-ids` and compare against independent records.
+   Never treat an incomplete new-format backup as a flat snapshot.
+3. Before replacing live files, stop writers and preserve the current tree
+   for rollback. Review the intended changes with a dry run, restore only
+   the selected files and confirm access before resuming writes. Check the
+   database snapshot time if restoring both. Remove the private staging copy
+   after use, including any incomplete copy left by a failed check.
+
 ## PostgreSQL restore rehearsal and incident recovery
 
 `postgres-backups/latest/data/cluster.sql.gz` is a SQL cluster dump made with the
@@ -118,7 +168,6 @@ prove SQL restoreability. Never pipe a dump into the live cluster for a drill.
    Database/file backups taken at different times may need reconciliation and
    downtime; cross-major restoration requires a separate tested upgrade plan.
 
-No production restore, migration or deployed-client compatibility is implied by
-the repository's synthetic test suite. Run `bash scripts/tests/backups.sh` on Linux
-with the prerequisites above; the PostgreSQL end-to-end rehearsal additionally
-needs disposable PostgreSQL resources as documented in the test harness.
+Run `bash scripts/tests/backups.sh` on Linux to test file recovery and retention.
+The retention tests simulate the database dump. Use the isolated PostgreSQL
+rehearsal above to verify real SQL archives.

@@ -6,7 +6,7 @@ bash "${ROOT}/scripts/tests/vaultwarden.sh"
 TMP="$(mktemp -d)"
 trap 'rm -rf -- "${TMP}"' EXIT
 mkdir -p "${TMP}/source/alice" "${TMP}/source/bob" "${TMP}/mount" "${TMP}/restore" "${TMP}/bin"
-# Only mount operations are stubbed: no host disk is mounted by the tests.
+# No host disk is mounted by the tests.
 printf '#!/bin/sh\nexit 0\n' >"${TMP}/bin/mountpoint"
 chmod +x "${TMP}/bin/mountpoint"
 export PATH="${TMP}/bin:${PATH}" BACKUP_MNT="${TMP}/mount"
@@ -128,6 +128,91 @@ fail backup
 ln -sfn "${CURRENT}" "${BASE}/latest"
 rm -r "${BASE}/backup-incomplete"
 echo 'PASS: incomplete new-format latest cannot be reused as a legacy snapshot'
+
+# A non-regular manifest must not block the verifier while it holds the lock.
+mv "${BASE}/latest/manifest.json" "${TMP}/saved-manifest"
+mkfifo "${BASE}/latest/manifest.json"
+status=0
+timeout 5 bash "${ROOT}/scripts/backup-vault-users.sh" verify || status=$?
+[ "$status" -eq 1 ]
+fail backup
+[ "$(readlink "${BASE}/latest")" = "${CURRENT}" ]
+mv -fT "${TMP}/saved-manifest" "${BASE}/latest/manifest.json"
+backup verify
+echo 'PASS: invalid manifest blocks both verification and reuse without hanging'
+
+# Exercise the common publisher for both jobs with a controlled UTC clock.
+# All files belong to this temporary tree. No Compose service is contacted.
+(
+  export BACKUP_MNT="${TMP}/retention" BACKUP_KEEP=1
+  mkdir -p "${BACKUP_MNT}/bin"
+  export PATH="${BACKUP_MNT}/bin:${PATH}"
+  printf '#!/bin/sh\necho "$TEST_STAMP"\n' >"${BACKUP_MNT}/bin/date"
+  printf '#!/bin/sh\necho "SELECT 1;"\n' >"${BACKUP_MNT}/bin/docker"
+  chmod +x "${BACKUP_MNT}"/bin/{date,docker}
+  run_job() { bash "${ROOT}/scripts/backup-${job}.sh"; }
+  for job in vault-users postgres; do
+    base="${BACKUP_MNT}/${job}-backups"
+    TEST_STAMP=2027-01-01_00-00-00 run_job
+    future="$(readlink -e "${base}/latest")"
+    TEST_STAMP=2026-01-01_00-00-00 run_job
+    current="$(readlink -e "${base}/latest")"
+    [ -f "${future}/COMPLETE" ]
+    [ -f "${current}/COMPLETE" ]
+    [ "${current}" != "${future}" ]
+    python3 "${ROOT}/scripts/backup-manifest.py" check "${current}/data" "${current}/manifest.json"
+
+    # A previous PID can sort higher within the same second.
+    earlier="${base}/backup-2026-01-01_00-00-00-99999999"
+    mv "${current}" "${earlier}"
+    ln -sfn "${earlier}" "${base}/latest"
+    TEST_STAMP=2026-01-01_00-00-00 run_job
+    current="$(readlink -e "${base}/latest")"
+    [ -f "${current}/COMPLETE" ]
+    [ ! -e "${earlier}" ]
+
+    # Only complete, managed directories consume retention slots.
+    incomplete="${base}/backup-2026-02-01_00-00-00-1"
+    foreign="${base}/backup-manual"
+    linked="${base}/backup-2026-02-02_00-00-00-2"
+    mkdir "${incomplete}" "${foreign}"
+    touch "${incomplete}/COMPLETE" "${foreign}/COMPLETE"
+    cp -a "${current}" "${linked}"
+    rm "${linked}/COMPLETE"
+    ln -s "${future}/COMPLETE" "${linked}/COMPLETE"
+    BACKUP_KEEP=2 TEST_STAMP=2026-03-01_00-00-00 run_job
+    [ -f "${current}/COMPLETE" ]
+    [ -f "${base}/latest/COMPLETE" ]
+    BACKUP_KEEP=1 TEST_STAMP=2026-04-01_00-00-00 run_job
+    [ ! -e "${current}" ]
+    [ -f "${base}/latest/COMPLETE" ]
+    [ -f "${future}/COMPLETE" ]
+    [ -f "${foreign}/COMPLETE" ]
+    [ -f "${incomplete}/COMPLETE" ]
+    [ -L "${linked}/COMPLETE" ]
+  done
+  echo 'PASS: both jobs retain latest across clock and PID changes and skip unmanaged entries'
+
+  # Simulate PID reuse at an identical timestamp without touching real backups.
+  collision() {
+    bash -eu -c '
+      base="$BACKUP_MNT/vault-users-backups"
+      target="$base/backup-2026-04-02_00-00-00-$$"
+      mkdir "$target"
+      printf "%s\n" "$target" > "$BACKUP_MNT/collision"
+      exec bash "$1/scripts/backup-vault-users.sh"
+    ' fixture "${ROOT}"
+  }
+  base="${BACKUP_MNT}/vault-users-backups"
+  prior="$(readlink -e "${base}/latest")"
+  BACKUP_KEEP=0 fail backup
+  BACKUP_KEEP=99999999999999999999999 fail backup
+  TEST_STAMP=2026-04-02_00-00-00 fail collision
+  [ "$(readlink -e "${base}/latest")" = "${prior}" ]
+  [ -z "$(find "$(cat "${BACKUP_MNT}/collision")" -mindepth 1 -print -quit)" ]
+  [ -z "$(find "${base}" -name '.partial.*' -print -quit)" ]
+  echo 'PASS: publication collision leaves the previous snapshot and destination intact'
+)
 
 # Simulate a flattened filesystem that accepts chmod but ignores mode changes.
 chmod 0755 "${BASE}"
