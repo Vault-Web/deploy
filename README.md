@@ -357,9 +357,19 @@ Vaultwarden stores its database, attachments, sends, and RSA key files under
 `VAULTWARDEN_DATA_DIR`. Losing that directory means losing the password vaults,
 so test backup and restore before onboarding users.
 
-The backup script briefly stops the `vaultwarden` container before copying the
-data directory, then starts it again if it was running. This avoids copying a
-live SQLite database and its WAL files mid-write.
+Keep both scripts and [their shared helper](scripts/vaultwarden-common.sh)
+in the deployment's `scripts/` directory. They use `flock` from util-linux
+to allow one Vaultwarden backup or restore per deployment at a time.
+Both scripts stop before copying if the Compose query fails or if the
+container is paused, restarting or in an unexpected state.
+
+The [backup script](scripts/backup-vaultwarden.sh) stops a running
+`vaultwarden` container and checks again before copying the SQLite database
+and its WAL files. It restarts the same container on exit, even if the copy
+fails. A previously stopped service stays stopped. `VAULTWARDEN_BACKUP_KEEP`
+defaults to five snapshots and must be a positive integer.
+Retention only prunes timestamped snapshots older than the new backup.
+If the clock moves backwards, check for future-dated snapshots separately.
 
 Daily backup timer example:
 
@@ -391,14 +401,21 @@ systemctl enable --now backup-vaultwarden.timer
 systemctl start backup-vaultwarden.service
 ```
 
-Restore example:
+The [restore script](scripts/restore-vaultwarden.sh) replaces the destination
+tree, including deleting files missing from the snapshot. Before restoring
+an existing installation, pause scheduled backups, mount the backup disk,
+verify the selected snapshot and preserve the current data separately.
+If the restore fails, leave the service stopped and inspect the failure.
+For an existing container, run the following in a maintenance window.
 
 ```bash
-cd /opt/deploy
-docker compose -f docker-compose.deploy.yml stop vaultwarden
-scripts/restore-vaultwarden.sh /mnt/backup5tb/vaultwarden-backups/latest
-docker compose -f docker-compose.deploy.yml up -d vaultwarden
+cd /opt/deploy &&
+  docker compose -f docker-compose.deploy.yml stop vaultwarden &&
+  scripts/restore-vaultwarden.sh /mnt/backup5tb/vaultwarden-backups/latest &&
+  docker compose -f docker-compose.deploy.yml start vaultwarden
 ```
+
+Verify access to the restored vault before resuming the backup timer.
 
 ## 7) Daily Incremental Backup of `/data/vault-users` (23:30)
 

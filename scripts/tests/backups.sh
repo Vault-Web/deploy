@@ -2,6 +2,7 @@
 # Linux regression suite: real rsync, manifests and independent file restores.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+bash "${ROOT}/scripts/tests/vaultwarden.sh"
 TMP="$(mktemp -d)"
 trap 'rm -rf -- "${TMP}"' EXIT
 mkdir -p "${TMP}/source/alice" "${TMP}/source/bob" "${TMP}/mount" "${TMP}/restore" "${TMP}/bin"

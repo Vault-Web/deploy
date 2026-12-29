@@ -7,15 +7,8 @@ if [ -f "${SCRIPT_DIR}/../docker-compose.deploy.yml" ]; then
 else
   ROOT_DIR="${DEPLOY_DIR:-/opt/deploy}"
 fi
-ENV_FILE="${ROOT_DIR}/.env"
-COMPOSE_FILE="${ROOT_DIR}/docker-compose.deploy.yml"
-
-if [ -f "${ENV_FILE}" ]; then
-  set -a
-  # shellcheck disable=SC1090
-  source "${ENV_FILE}"
-  set +a
-fi
+# shellcheck source=vaultwarden-common.sh
+source "${ROOT_DIR}/scripts/vaultwarden-common.sh"
 
 SRC="${VAULTWARDEN_DATA_DIR:-/data/vaultwarden}/"
 MNT="${BACKUP_MNT:-/mnt/backup5tb}"
@@ -24,31 +17,30 @@ TS="$(date +%F_%H-%M-%S)"
 DST="${DST_BASE}/${TS}"
 LATEST="${DST_BASE}/latest"
 KEEP="${VAULTWARDEN_BACKUP_KEEP:-5}"
-WAS_RUNNING=false
-
-compose() {
-  docker compose -f "${COMPOSE_FILE}" "$@"
-}
-
-if [ ! -f "${COMPOSE_FILE}" ]; then
-  echo "Compose file not found: ${COMPOSE_FILE}" >&2
-  exit 1
+if [[ ! "$KEEP" =~ ^[1-9][0-9]*$ ]]; then
+  echo "VAULTWARDEN_BACKUP_KEEP must be a positive integer." >&2
+  exit 2
 fi
+INITIAL_STATE="$(vaultwarden_state)"
 
 mountpoint -q "${MNT}" || mount "${MNT}"
 mkdir -p "${DST_BASE}"
-
-if compose ps --status running --services | grep -Fxq vaultwarden; then
-  WAS_RUNNING=true
-  compose stop vaultwarden >/dev/null
+if [[ -e "$DST" || -L "$DST" ]]; then
+  echo "Vaultwarden snapshot path already exists. Retry with a new timestamp." >&2
+  exit 1
 fi
 
 restart_if_needed() {
-  if [ "${WAS_RUNNING}" = true ]; then
-    compose up -d vaultwarden >/dev/null
-  fi
+  compose start vaultwarden >/dev/null
 }
-trap restart_if_needed EXIT
+
+if [[ "$INITIAL_STATE" == running ]]; then
+  compose stop vaultwarden >/dev/null
+  trap restart_if_needed EXIT
+fi
+
+# Mounting can take time. Recheck immediately before the copy.
+require_vaultwarden_stopped
 
 if [ -L "${LATEST}" ] && [ -d "$(readlink -f "${LATEST}")" ]; then
   PREV="$(readlink -f "${LATEST}")"
@@ -59,9 +51,12 @@ fi
 
 ln -sfn "${DST}" "${LATEST}"
 
-find "${DST_BASE}" -mindepth 1 -maxdepth 1 -type d -printf '%P\n' \
-  | sort -r | tail -n +$((KEEP + 1)) | while read -r old; do
-    rm -rf "${DST_BASE}/${old}"
+# Keep the published snapshot. Only prune older directories named by this script.
+find "$DST_BASE" -mindepth 1 -maxdepth 1 -type d -regextype posix-extended \
+  -regex '.*/[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}-[0-9]{2}-[0-9]{2}' -printf '%f\n' \
+  | LC_ALL=C sort -r | awk -v now="$TS" -v keep="$KEEP" '$0 < now && ++older >= keep' \
+  | while IFS= read -r old; do
+    rm -rf -- "${DST_BASE}/${old}"
   done
 
 echo "Vaultwarden backup written to ${DST}"
